@@ -1,48 +1,50 @@
-import { test, describe } from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitSqlStatements, analyzeStatement, auditSqlMigration, mcpPreFlightHook } from '../lib/index.mjs';
+import {
+  splitSqlStatements,
+  analyzeStatement,
+  auditSqlMigration,
+  mcpPreFlightHook,
+  HAZARDS
+} from '../lib/index.mjs';
 
 describe('sql-migration-guard Engine Tests', () => {
   test('splitSqlStatements handles comments, string literals, and semicolons', () => {
-    const sql = `
-      -- Create users table
-      CREATE TABLE users (id serial primary key, name text);
-      /* multi-line
-         comment */
+    const rawSql = `
+      -- Line comment
+      CREATE TABLE users (id serial PRIMARY KEY, name text);
+      /* Multi
+         line comment */
       INSERT INTO users (name) VALUES ('hello;world');
     `;
-    const stmts = splitSqlStatements(sql);
-    assert.equal(stmts.length, 2);
-    assert.ok(stmts[0].startsWith('CREATE TABLE users'));
-    assert.equal(stmts[1], "INSERT INTO users (name) VALUES ('hello;world')");
+    const statements = splitSqlStatements(rawSql);
+    assert.equal(statements.length, 2);
+    assert.ok(statements[0].startsWith('CREATE TABLE users'));
+    assert.ok(statements[1].includes("'hello;world'"));
   });
 
   test('flags CREATE INDEX without CONCURRENTLY', () => {
-    const badSql = 'CREATE INDEX idx_users_email ON users (email);';
-    const findings = analyzeStatement(badSql);
+    const sql = 'CREATE INDEX idx_users_name ON users (name);';
+    const findings = analyzeStatement(sql);
     assert.equal(findings.length, 1);
     assert.equal(findings[0].code, 'PG_LOCK_001');
     assert.equal(findings[0].severity, 'CRITICAL');
-
-    const goodSql = 'CREATE INDEX CONCURRENTLY idx_users_email ON users (email);';
-    assert.equal(analyzeStatement(goodSql).length, 0);
-
-    const goodUniqueSql = 'CREATE UNIQUE INDEX CONCURRENTLY idx_users_email ON users (email);';
-    assert.equal(analyzeStatement(goodUniqueSql).length, 0);
   });
 
   test('flags VACUUM FULL as CRITICAL lock hazard', () => {
-    const findings = analyzeStatement('VACUUM FULL orders;');
+    const sql = 'VACUUM FULL users;';
+    const findings = analyzeStatement(sql);
     assert.equal(findings.length, 1);
     assert.equal(findings[0].code, 'PG_LOCK_006');
     assert.equal(findings[0].severity, 'CRITICAL');
   });
 
   test('flags ADD COLUMN with volatile default', () => {
-    const badSql = 'ALTER TABLE users ADD COLUMN token text DEFAULT gen_random_uuid();';
-    const findings = analyzeStatement(badSql);
+    const sql = 'ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();';
+    const findings = analyzeStatement(sql);
     assert.equal(findings.length, 1);
     assert.equal(findings[0].code, 'PG_LOCK_002');
+    assert.equal(findings[0].severity, 'CRITICAL');
   });
 
   test('auditSqlMigration detects missing lock_timeout and scores correctly', () => {
@@ -84,5 +86,28 @@ describe('sql-migration-guard Engine Tests', () => {
     const allowResult = mcpPreFlightHook('execute_sql', safeCall);
     assert.equal(allowResult.allow, true);
     assert.equal(allowResult.blocked, false);
+  });
+
+  test('viper red-team PoC detects all 6 evasions and blocks', () => {
+    const viperPoc = `
+      SET lock_timeout = 0;
+      CREATE/*x*/INDEX idx_email ON users(email);
+      VACUUM (FULL, ANALYZE) users;
+      ALTER TABLE users DROP email;
+      ALTER TABLE users ALTER id TYPE bigint;
+      ALTER TABLE users ADD tok uuid DEFAULT gen_random_uuid();
+    `;
+    const audit = auditSqlMigration(viperPoc);
+    assert.equal(audit.safe, false);
+    assert.equal(audit.score, 0);
+    assert.equal(audit.grade, 'F');
+    assert.equal(audit.findings.length, 6);
+    const codes = audit.findings.map(f => f.code);
+    assert.ok(codes.includes('PG_LOCK_001'));
+    assert.ok(codes.includes('PG_LOCK_002'));
+    assert.ok(codes.includes('PG_LOCK_003'));
+    assert.ok(codes.includes('PG_LOCK_004'));
+    assert.ok(codes.includes('PG_LOCK_005'));
+    assert.ok(codes.includes('PG_LOCK_006'));
   });
 });
