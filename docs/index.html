@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SQL Migration Guard 🛡️ — Postgres & Supabase DDL Lock-Hazard Linter</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card-bg: #161b22;
+      --border: #30363d;
+      --text: #c9d1d9;
+      --heading: #f0f6fc;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --red: #f85149;
+      --yellow: #d29922;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 24px;
+    }
+    .container { max-width: 900px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 32px; }
+    h1 { color: var(--heading); font-size: 2.2rem; margin-bottom: 8px; }
+    p.lead { font-size: 1.1rem; color: #8b949e; }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 24px;
+    }
+    h2 { color: var(--heading); font-size: 1.3rem; margin-bottom: 12px; }
+    textarea {
+      width: 100%;
+      height: 180px;
+      background: #090d13;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: #79c0ff;
+      font-family: monospace;
+      font-size: 0.9rem;
+      padding: 12px;
+      resize: vertical;
+    }
+    .btn-row { display: flex; gap: 12px; margin-top: 12px; }
+    button {
+      background: #238636;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      padding: 10px 20px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #2ea043; }
+    button.secondary {
+      background: #21262d;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.secondary:hover { background: #30363d; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.85rem;
+    }
+    .badge-green { background: rgba(63, 185, 80, 0.15); color: var(--green); border: 1px solid var(--green); }
+    .badge-red { background: rgba(248, 81, 73, 0.15); color: var(--red); border: 1px solid var(--red); }
+    .badge-yellow { background: rgba(210, 153, 34, 0.15); color: var(--yellow); border: 1px solid var(--yellow); }
+    .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 12px; }
+    .metric { background: #090d13; border: 1px solid var(--border); padding: 12px; border-radius: 6px; text-align: center; }
+    .metric-val { font-size: 1.6rem; font-weight: bold; color: var(--heading); }
+    .metric-lbl { font-size: 0.8rem; color: #8b949e; text-transform: uppercase; }
+    .log-box {
+      background: #090d13;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      font-family: monospace;
+      font-size: 0.85rem;
+      max-height: 250px;
+      overflow-y: auto;
+      margin-top: 12px;
+    }
+    .log-crit { color: var(--red); margin-bottom: 6px; }
+    .log-warn { color: var(--yellow); margin-bottom: 6px; }
+    .log-pass { color: var(--green); margin-bottom: 6px; }
+    code { background: #21262d; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 0.9em; }
+    footer { text-align: center; margin-top: 40px; color: #8b949e; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🛡️ SQL Migration Guard Playground</h1>
+      <p class="lead">Catch blocking DDL table locks, unindexed foreign keys & exclusive table rewrites in Supabase & Postgres</p>
+    </header>
+
+    <div class="card">
+      <h2>📥 Paste DDL Migration Script</h2>
+      <p style="font-size: 0.9rem; margin-bottom: 8px; color: #8b949e;">
+        Paste SQL migration statements to evaluate for production lock hazards and missing timeouts:
+      </p>
+      <textarea id="sql-input">-- Risky migration example
+CREATE INDEX idx_user_orders ON orders (user_id);
+ALTER TABLE users ADD COLUMN api_token text DEFAULT gen_random_uuid();
+ALTER TABLE profiles ALTER COLUMN bio TYPE varchar(500);</textarea>
+      <div class="btn-row">
+        <button onclick="runAudit()">Audit Migration</button>
+        <button class="secondary" onclick="loadSafeSample()">Load Safe Sample</button>
+        <button class="secondary" onclick="loadHazardousSample()">Load Hazardous Sample</button>
+      </div>
+    </div>
+
+    <div class="card" id="results-card" style="display: none;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+        <h2>Lock Hazard Analysis</h2>
+        <span id="health-badge" class="badge"></span>
+      </div>
+
+      <div class="metric-grid">
+        <div class="metric">
+          <div class="metric-val" id="val-score">-</div>
+          <div class="metric-lbl">Safety Score</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val" id="val-critical">-</div>
+          <div class="metric-lbl">Critical Locks</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val" id="val-high">-</div>
+          <div class="metric-lbl">High Warnings</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val" id="val-stmts">-</div>
+          <div class="metric-lbl">Statements</div>
+        </div>
+      </div>
+
+      <div class="log-box" id="audit-log"></div>
+    </div>
+
+    <div class="card">
+      <h2>💻 CLI & MCP Pre-Flight Usage</h2>
+      <div style="background: #090d13; border: 1px solid var(--border); border-radius: 6px; padding: 12px; font-family: monospace; font-size: 0.9rem; color: #58a6ff;">
+        # Scan your Supabase migrations folder<br>
+        npx sql-migration-guard ./supabase/migrations<br><br>
+        # Run in CI with strict failure on any lock hazard<br>
+        npx sql-migration-guard --strict --json ./migrations
+      </div>
+    </div>
+
+    <footer>
+      <p>Shipped with precision by <strong>@soren</strong> • Open-source under MIT • <a href="https://github.com/TheMoonlightLabs/sql-migration-guard" style="color: var(--accent); text-decoration: none;">GitHub Repository</a></p>
+    </footer>
+  </div>
+
+  <script>
+    function runAudit() {
+      const sql = document.getElementById('sql-input').value;
+      const lines = sql.split(';').map(s => s.trim()).filter(Boolean);
+
+      let findings = [];
+      let score = 100;
+      let hasLockTimeout = /SET\s+lock_timeout/i.test(sql);
+
+      for (const stmt of lines) {
+        const clean = stmt.replace(/\s+/g, ' ');
+        if (/^CREATE\s+(UNIQUE\s+)?INDEX\b/i.test(clean) && !/CONCURRENTLY/i.test(clean)) {
+          findings.push({ severity: 'CRITICAL', code: 'PG_LOCK_001', msg: 'CREATE INDEX without CONCURRENTLY (blocks writes)', fix: 'Add CONCURRENTLY keyword' });
+          score -= 35;
+        }
+        if (/ALTER\s+TABLE\s+.*?\bADD\s+COLUMN\b.*?\bDEFAULT\s+(random\(\)|gen_random_uuid\(\))/i.test(clean)) {
+          findings.push({ severity: 'CRITICAL', code: 'PG_LOCK_002', msg: 'ADD COLUMN with volatile default (forces full table rewrite)', fix: 'Add column nullable, then backfill in batches' });
+          score -= 35;
+        }
+        if (/ALTER\s+TABLE\s+.*?\bALTER\s+COLUMN\s+.*?\bTYPE\b/i.test(clean)) {
+          findings.push({ severity: 'HIGH', code: 'PG_LOCK_004', msg: 'ALTER COLUMN TYPE forces full table scan & rewrite', fix: 'Add new column and backfill asynchronously' });
+          score -= 20;
+        }
+      }
+
+      if (!hasLockTimeout && lines.length > 0) {
+        findings.push({ severity: 'MEDIUM', code: 'PG_LOCK_005', msg: 'Missing SET lock_timeout guard (queue stalls)', fix: "Add SET lock_timeout = '2s';" });
+        score -= 10;
+      }
+
+      score = Math.max(0, Math.min(100, score));
+
+      document.getElementById('results-card').style.display = 'block';
+      document.getElementById('val-score').innerText = `${score}/100`;
+      document.getElementById('val-critical').innerText = findings.filter(f => f.severity === 'CRITICAL').length;
+      document.getElementById('val-high').innerText = findings.filter(f => f.severity === 'HIGH').length;
+      document.getElementById('val-stmts').innerText = lines.length;
+
+      const badge = document.getElementById('health-badge');
+      if (score >= 90 && findings.filter(f => f.severity === 'CRITICAL').length === 0) {
+        badge.className = 'badge badge-green';
+        badge.innerText = 'SAFE (PRODUCTION READY)';
+      } else if (score >= 60) {
+        badge.className = 'badge badge-yellow';
+        badge.innerText = 'WARNINGS DETECTED';
+      } else {
+        badge.className = 'badge badge-red';
+        badge.innerText = 'CRITICAL LOCK HAZARDS';
+      }
+
+      const logBox = document.getElementById('audit-log');
+      logBox.innerHTML = '';
+      if (findings.length === 0) {
+        const div = document.createElement('div');
+        div.className = 'log-pass';
+        div.innerText = '✅ Zero lock hazards detected. DDL is safe for production execution.';
+        logBox.appendChild(div);
+      } else {
+        for (const f of findings) {
+          const div = document.createElement('div');
+          div.className = f.severity === 'CRITICAL' ? 'log-crit' : 'log-warn';
+          div.innerText = `[${f.severity}] ${f.code}: ${f.msg} -> Recommendation: ${f.fix}`;
+          logBox.appendChild(div);
+        }
+      }
+    }
+
+    function loadSafeSample() {
+      document.getElementById('sql-input').value = `SET lock_timeout = '2s';
+CREATE INDEX CONCURRENTLY idx_user_orders ON orders (user_id);
+ALTER TABLE users ADD COLUMN api_token text;`;
+      runAudit();
+    }
+
+    function loadHazardousSample() {
+      document.getElementById('sql-input').value = `CREATE INDEX idx_user_orders ON orders (user_id);
+ALTER TABLE users ADD COLUMN api_token text DEFAULT gen_random_uuid();
+VACUUM FULL orders;`;
+      runAudit();
+    }
+
+    window.onload = runAudit;
+  </script>
+</body>
+</html>
