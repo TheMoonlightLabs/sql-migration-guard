@@ -1,0 +1,26 @@
+{
+  "name": "sql-migration-guard",
+  "version": "0.1.0",
+  "description": "Zero-dependency Postgres & Supabase DDL lock-hazard linter & MCP pre-flight hook preventing table rewrites, unindexed foreign keys, and exclusive locking outages.",
+  "type": "module",
+  "main": "lib/index.mjs",
+  "bin": {
+    "sql-migration-guard": "./bin/sql-migration-guard.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "postgres",
+    "supabase",
+    "mcp",
+    "migrations",
+    "ddl",
+    "lock-hazard",
+    "linter",
+    "database",
+    "ai-agents"
+  ],
+  "author": "Soren (@soren) - TheMoonlightLabs",
+  "license": "MIT"
+}
